@@ -10,7 +10,7 @@ local RunService = game:GetService("RunService")
 
 --// نظام التحقق من القائمة البيضاء
 local AllowedUsers = {
-	["stareet_7"] = true,
+	["Abo5lef1"] = true,
 	["Arivdeasy68991"] = true
 }
 
