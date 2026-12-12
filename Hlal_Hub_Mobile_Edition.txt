@@ -1,0 +1,355 @@
+--// ============================================================
+--// Hlal Hub - Mobile Edition (Fixed for Mobile)
+--// ============================================================
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local VirtualUser = game:GetService("VirtualUser")
+local RunService = game:GetService("RunService")
+
+--// نظام التحقق من القائمة البيضاء
+local AllowedUsers = {
+	["stareet_7"] = true,
+	["Arivdeasy68991"] = true
+}
+
+if not AllowedUsers[LocalPlayer.Name] then
+	LocalPlayer:Kick("❌ عذراً، هذا السكربت خاص ولا يمكنك استخدامه!")
+	return
+end
+
+--// تحميل مكتبة WindUI
+local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+
+--// متغيرات التحكم
+local HubTitle = "Hlal Hub - Mobile Edition"
+local AutoDeliveryEnabled = false
+local AntiAfkEnabled = false
+local SelectingMode = false
+
+--// إحداثيات زر TAKE
+local SavedX = 0
+local SavedY = 0
+
+--// إحداثيات المطعم
+local JobApplyPos = Vector3.new(1544, 256, -525)
+
+--// ============================================================
+--// نظام تحديد الإحداثيات باللمس (TouchTap)
+--// ============================================================
+UserInputService.TouchTap:Connect(function(touchPositions, gameProcessed)
+	if gameProcessed then return end
+	if SelectingMode then
+		local pos = touchPositions[1]
+		SavedX = pos.X
+		SavedY = pos.Y
+		SelectingMode = false
+
+		print("========================================")
+		print("[تم تحديد زر TAKE]: X = " .. SavedX .. " | Y = " .. SavedY)
+		print("========================================")
+
+		pcall(function()
+			WindUI:Notify({
+				Title = "تم الحفظ بنجاح!",
+				Content = "X: " .. SavedX .. " | Y: " .. SavedY,
+				Duration = 3
+			})
+		end)
+	end
+end)
+
+--// دالة الضغط على المكان المحدد (تعمل على الجوال)
+local function clickSavedPosition()
+	if SavedX == 0 and SavedY == 0 then
+		print("[تنبيه]: لم تحدد مكان زر TAKE بعد!")
+		return
+	end
+
+	-- المحاولة 1: VirtualUser (الأفضل للجوال)
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton1(Vector2.new(SavedX, SavedY))
+	end)
+
+	task.wait(0.15)
+
+	-- المحاولة 2: VirtualInputManager كاحتياط
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(SavedX, SavedY, 0, true, game, 1)
+		task.wait(0.08)
+		VirtualInputManager:SendMouseButtonEvent(SavedX, SavedY, 0, false, game, 1)
+	end)
+end
+
+--// إمساك الأداة (بدون ضغط رقم 2)
+local function equipDeliveryItem()
+	local char = LocalPlayer.Character
+	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+	if not char or not backpack then return end
+
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+
+	for _, tool in ipairs(backpack:GetChildren()) do
+		if tool:IsA("Tool") then
+			local nameLower = tool.Name:lower()
+			if nameLower:find("delivery") or nameLower:find("order") or nameLower:find("box")
+			or nameLower:find("drink") or nameLower:find("food") or nameLower:find("item")
+			or nameLower:find("bag") or nameLower:find("combo") then
+				hum:EquipTool(tool)
+				break
+			end
+		end
+	end
+end
+
+--// البحث عن هدف التوصيل
+local function findDeliveryTarget()
+	local targetPos = nil
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BillboardGui") and obj.Enabled then
+			for _, lbl in ipairs(obj:GetDescendants()) do
+				if lbl:IsA("TextLabel") and lbl.Visible then
+					local txtLower = string.lower(lbl.Text)
+					if txtLower:find("delivery") or txtLower:find("customer") or txtLower:find("drive to") or txtLower:find("studs") then
+						local adornee = obj.Adornee or obj.Parent
+						if adornee and adornee:IsA("BasePart") then
+							targetPos = adornee.Position
+							break
+						elseif adornee and adornee:IsA("Model") then
+							targetPos = adornee:GetPivot().Position
+							break
+						end
+					end
+				end
+			end
+		end
+		if targetPos then break end
+	end
+
+	if not targetPos then
+		for _, part in ipairs(workspace:GetDescendants()) do
+			if part:IsA("BasePart") and part.Transparency < 0.98 then
+				local c = part.Color
+				if (c.R > 0.8 and c.G > 0.75) or part.Name:lower():find("ring") or part.Name:lower():find("delivery") or part.Name:lower():find("drop") then
+					targetPos = part.Position
+					break
+				end
+			end
+		end
+	end
+
+	return targetPos
+end
+
+--// ضغط E لفتح القائمة (عبر ProximityPrompt + VirtualUser)
+local function holdEToOpenMenu()
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	local fired = false
+
+	-- محاولة ProximityPrompt
+	pcall(function()
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			if obj:IsA("ProximityPrompt") and obj.Enabled then
+				local parent = obj.Parent
+				local pos = nil
+				if parent then
+					if parent:IsA("BasePart") then
+						pos = parent.Position
+					elseif parent:IsA("Model") then
+						pos = parent:GetPivot().Position
+					end
+				end
+				if pos and (pos - root.Position).Magnitude <= 15 then
+					fireproximityprompt(obj)
+					fired = true
+				end
+			end
+		end
+	end)
+
+	-- محاولة VirtualUser على زر TAKE كاحتياط
+	if not fired and SavedX ~= 0 and SavedY ~= 0 then
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton1(Vector2.new(SavedX, SavedY))
+		end)
+	end
+
+	task.wait(0.9)
+end
+
+--// الانتظار ثم فك التثبيت والضغط (بدون SendKeyEvent)
+local function wait06AndHoldE()
+	task.wait(1.7)
+
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not root or not hum then return end
+
+	root.Anchored = false
+	hum.Sit = false
+
+	local startTime = os.clock()
+	while (os.clock() - startTime) < 5.0 do
+		local promptStillExists = false
+		pcall(function()
+			for _, obj in ipairs(workspace:GetDescendants()) do
+				if obj:IsA("ProximityPrompt") and obj.Enabled then
+					local parentPart = obj.Parent
+					local pPos = nil
+					if parentPart then
+						if parentPart:IsA("BasePart") then
+							pPos = parentPart.Position
+						elseif parentPart:IsA("Model") then
+							pPos = parentPart:GetPivot().Position
+						end
+					end
+					if pPos and (pPos - root.Position).Magnitude <= 15 then
+						promptStillExists = true
+						fireproximityprompt(obj)
+					end
+				end
+			end
+		end)
+
+		if not promptStillExists then
+			break
+		end
+		task.wait(0.1)
+	end
+end
+
+--// الجلوس والتثبيت
+local function sitLockInPosition(targetPosition, isJobPos)
+	local char = LocalPlayer.Character
+	if not char then return end
+	local root = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not root or not hum then return end
+
+	hum.Sit = true
+	root.Anchored = true
+	task.wait(0.4)
+	root.Anchored = false
+
+	if isJobPos then
+		root.CFrame = CFrame.new(targetPosition.X, targetPosition.Y + 3.5, targetPosition.Z)
+	else
+		local offsetPos = targetPosition + Vector3.new(0, 3.5, 3.5)
+		root.CFrame = CFrame.new(offsetPos)
+	end
+
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.Velocity = Vector3.zero
+	root.Anchored = true
+
+	task.wait(0.3)
+
+	root.Anchored = false
+	hum.Sit = false
+	hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+end
+
+--// ============================================================
+--// واجهة التحكم WindUI
+--// ============================================================
+local Window = WindUI:CreateWindow({
+	Title = HubTitle,
+	Icon = "package",
+	Author = "أبو هلال",
+	Folder = "HlalDeliveryFarm",
+	Size = UDim2.new(0, math.min(470, workspace.CurrentCamera.ViewportSize.X * 0.9), 0, math.min(410, workspace.CurrentCamera.ViewportSize.Y * 0.8)),
+	Theme = "Dark"
+})
+
+--// تاب رئيسي
+local MainTab = Window:Tab({ Title = "Main", Icon = "play" })
+MainTab:Section({ Title = "Wacdonlas Delivery Auto Farm" }):Toggle({
+	Title = "Auto Farm Combo (Mobile)",
+	Value = false,
+	Callback = function(state)
+		AutoDeliveryEnabled = state
+		if AutoDeliveryEnabled then
+			task.spawn(function()
+				while AutoDeliveryEnabled do
+					local char = LocalPlayer.Character
+					local root = char and char:FindFirstChild("HumanoidRootPart")
+
+					if root then
+						sitLockInPosition(JobApplyPos, true)
+						task.wait(0.7)
+
+						holdEToOpenMenu()
+						task.wait(0.4)
+						clickSavedPosition()
+
+						task.wait(1.4)
+						equipDeliveryItem()
+						task.wait(0.5)
+
+						local targetPos = findDeliveryTarget()
+						if targetPos then
+							sitLockInPosition(targetPos, false)
+							wait06AndHoldE()
+							task.wait(1.0)
+						end
+					end
+					task.wait(0.2)
+				end
+			end)
+		end
+	end
+})
+
+MainTab:Section({ Title = "Extras" }):Toggle({
+	Title = "Anti AFK",
+	Value = AntiAfkEnabled,
+	Callback = function(state)
+		AntiAfkEnabled = state
+	end
+})
+
+--// تاب تحديد مكان زر TAKE
+local ToolTab = Window:Tab({ Title = "Selector", Icon = "mouse-pointer" })
+ToolTab:Section({ Title = "Touch-to-Set Button Position" }):Toggle({
+	Title = "تفعيل وضع تحديد مكان زر TAKE",
+	Value = false,
+	Callback = function(state)
+		SelectingMode = state
+		if state then
+			print("[!] اضغط على زر TAKE باللمس بعد تفعيل هذا الخيار!")
+		end
+	end
+})
+
+--// نظام Anti-AFK
+LocalPlayer.Idled:Connect(function()
+	if AntiAfkEnabled then
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new())
+		end)
+	end
+end)
+
+task.spawn(function()
+	while task.wait(30) do
+		if AntiAfkEnabled and LocalPlayer.Character then
+			pcall(function()
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton1(Vector2.new(50, 50))
+			end)
+		end
+	end
+end)
+
+print("✅ Hlal Hub Mobile Edition Loaded Successfully!")
